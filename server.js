@@ -39,7 +39,7 @@ const rateLimit = require('express-rate-limit');
 const jwt = require('jsonwebtoken');       // for admin session cookies
 const cookieParser = require('cookie-parser');
 const { Server: SocketIOServer } = require('socket.io');
-const { AccessToken } = require('livekit-server-sdk');
+const { AccessToken, TokenVerifier } = require('livekit-server-sdk');
 const { TrackSource, TrackType } = require('@livekit/protocol');
 
 // ------------------------------------------------------------------
@@ -253,6 +253,7 @@ function ensureRoom(roomName) {
       // Identities explicitly allowed to share their screen by a host
       // (instructor or admin). Instructors are always allowed by role.
       sharers: new Set(),
+      cameras: new Set(),
       // True once an instructor has joined the session. When
       // REQUIRE_INSTRUCTOR_START is on, students cannot get tokens
       // until this flips.
@@ -355,7 +356,8 @@ function getRoomService() {
 }
 
 function publishSourcesFor(role, roomName, identity) {
-  const sources = [TrackSource.CAMERA, TrackSource.MICROPHONE];
+  const sources = [TrackSource.MICROPHONE];
+  if (role === 'instructor' || ensureRoom(roomName).cameras.has(identity)) sources.push(TrackSource.CAMERA);
   if (role === 'instructor' || ensureRoom(roomName).sharers.has(identity)) {
     sources.push(TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO);
   }
@@ -375,9 +377,7 @@ async function setLiveSharePermission(roomName, identity, allowed) {
         canSubscribe: true,
         canPublish: true,
         canPublishData: true,
-        canPublishSources: allowed
-          ? [TrackSource.CAMERA, TrackSource.MICROPHONE, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]
-          : [TrackSource.CAMERA, TrackSource.MICROPHONE],
+        canPublishSources: publishSourcesFor('student', roomName, identity),
       },
     });
     return { livekitUpdated: true };
@@ -953,10 +953,17 @@ io.on('connection', (socket) => {
   // ---- session:join ---------------------------------------------
   // Sent by the student UI right after LiveKit.connect() succeeds.
   // { roomName, identity, role, isMobile }
-  socket.on('session:join', (payload) => {
+  socket.on('session:join', async (payload) => {
     if (!payload || typeof payload !== 'object') return;
-    const { roomName, identity, role, isMobile } = payload;
-    if (!roomName || !identity) return;
+    const { roomName, identity, isMobile } = payload;
+    if (!roomName || !identity || socketToSession.has(socket.id)) return;
+    let role;
+    try {
+      const claims = await new TokenVerifier(LIVEKIT_API_KEY, LIVEKIT_API_SECRET).verify(payload.token);
+      if (claims.sub !== identity || claims.video?.room !== roomName || !claims.video?.roomJoin) return;
+      role = JSON.parse(claims.metadata || '{}').role;
+    } catch { return; }
+    if (!socket.connected || socketToSession.has(socket.id)) return;
 
     const session = {
       roomName,
@@ -970,6 +977,11 @@ io.on('connection', (socket) => {
 
     socket.join(roomName);
     incrementRoomCount(roomName);
+    socket.emit('camera:permission', { roomName, identity, allowed: role === 'instructor' || ensureRoom(roomName).cameras.has(identity) });
+    for (const p of socketToSession.values()) {
+      if (p.roomName === roomName && p.handRaised) socket.emit('hand:state', { roomName, identity: p.identity, raised: true });
+    }
+    if (role === 'instructor') for (const id of ensureRoom(roomName).cameras) socket.emit('camera:permission', { roomName, identity: id, allowed: true });
 
     if (session.role === 'instructor') {
       // The instructor has started the session — students may join now.
@@ -985,6 +997,30 @@ io.on('connection', (socket) => {
     emitTelemetry(roomName, 'session:join', {
       socketId: socket.id,
       ...session,
+    });
+  });
+
+  socket.on('hand:set', (data) => {
+    const session = socketToSession.get(socket.id);
+    if (!session || session.role === 'instructor') return;
+    session.handRaised = data?.raised === true;
+    io.to(session.roomName).emit('hand:state', {
+      roomName: session.roomName, identity: session.identity, raised: session.handRaised,
+    });
+  });
+
+  socket.on('camera:grant', async (data) => {
+    const session = socketToSession.get(socket.id);
+    if (!session || session.role !== 'instructor' || !data || data.roomName !== session.roomName) return;
+    const target = participantsInRoom(session.roomName).find(p => p.identity === data.identity && p.role !== 'instructor');
+    if (!target) return;
+    const room = ensureRoom(session.roomName);
+    if (data.allow === true) room.cameras.add(target.identity);
+    else room.cameras.delete(target.identity);
+    const result = await setLiveSharePermission(session.roomName, target.identity, false);
+    io.to(session.roomName).emit('camera:permission', {
+      roomName: session.roomName, identity: target.identity,
+      allowed: room.cameras.has(target.identity), enforcedByLiveKit: result.livekitUpdated,
     });
   });
 
@@ -1183,7 +1219,7 @@ io.on('connection', (socket) => {
         const target = participants.find((p) => p.identity === identity);
         if (target && Array.isArray(target.tracks)) {
           for (const track of target.tracks) {
-            if (track.type === TrackType.AUDIO) {
+            if (mute && track.type === TrackType.AUDIO) {
               await svc.mutePublishedTrack(roomName, identity, track.sid, mute);
               results.tracksMuted++;
             }
@@ -1344,6 +1380,7 @@ io.on('connection', (socket) => {
     const session = socketToSession.get(socket.id);
     console.log(`[io] disconnected socket=${socket.id}`);
     if (session) {
+      io.to(session.roomName).emit('hand:state', { roomName: session.roomName, identity: session.identity, raised: false });
       // If they were hidden when they left, flush a final alert.
       if (session.hiddenSince) {
         const alert = {
