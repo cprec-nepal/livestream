@@ -38,9 +38,20 @@ async function main() {
   const instTelemetry = [];
   inst.on('telemetry:event', (e) => instTelemetry.push(e));
   await new Promise((r) => inst.on('connect', r));
-  inst.emit('session:join', { roomName: 'class-room', identity: 'teach', role: 'instructor', isMobile: false });
+  inst.emit('session:join', { roomName: 'class-room', identity: 'teach', role: 'instructor', isMobile: false, token: (await token('class-room', 'teach', 'instructor', INSTRUCTOR_CODE)).data.token });
   inst.emit('telemetry:subscribe');
   await waitFor(300);
+
+  const forged = connect();
+  await new Promise(r => forged.on('connect', r));
+  forged.emit('session:join', { roomName: 'forged-room', identity: 'fake', role: 'instructor' });
+  await waitFor(100);
+  let forgedHand = false;
+  forged.on('hand:state', () => { forgedHand = true; });
+  forged.emit('hand:set', { raised: true });
+  await waitFor(100);
+  check('unsigned socket cannot register a session', !forgedHand);
+  forged.disconnect();
 
   check('student token allowed after instructor joins', (await token('class-room', 'alice', 'student')).status === 200);
 
@@ -48,7 +59,7 @@ async function main() {
   let endedEvents = 0;
   s1.on('session:ended', () => endedEvents++);
   await new Promise((r) => s1.on('connect', r));
-  s1.emit('session:join', { roomName: 'class-room', identity: 'alice', role: 'student', isMobile: false });
+  s1.emit('session:join', { roomName: 'class-room', identity: 'alice', role: 'student', isMobile: false, token: (await token('class-room', 'alice', 'student', INSTRUCTOR_CODE)).data.token });
   await waitFor(300);
 
   // ---- 2. Telemetry relay (instructor-scoped) ---------------------
@@ -78,6 +89,27 @@ async function main() {
   await waitFor(300);
   check('instructor cannot moderate other rooms', !instTelemetry.some((e) => e.roomName === 'other-room'));
 
+  // Classroom controls: hand state, instructor-only camera grants, JWT enforcement.
+  let hand = null;
+  inst.on('hand:state', e => { hand = e; });
+  s1.emit('hand:set', { raised: true });
+  await waitFor(100);
+  check('instructor sees raised hand', hand?.identity === 'alice' && hand.raised);
+  s1.emit('hand:set', { raised: false });
+  await waitFor(100);
+  check('student can lower hand', hand?.raised === false);
+  let cameraPermission = null;
+  s1.on('camera:permission', e => { cameraPermission = e; });
+  s1.emit('camera:grant', { roomName: 'class-room', identity: 'alice', allow: true });
+  await waitFor(100);
+  check('student cannot grant camera', cameraPermission === null);
+  inst.emit('camera:grant', { roomName: 'class-room', identity: 'alice', allow: true });
+  await waitFor(250);
+  check('instructor grants camera', cameraPermission?.allowed === true);
+  inst.emit('camera:grant', { roomName: 'class-room', identity: 'alice', allow: false });
+  await waitFor(250);
+  check('instructor revokes camera', cameraPermission?.allowed === false);
+
   // ---- 4. End session: single broadcast + clean teardown ---------
   inst.emit('session:end', { roomName: 'class-room' });
   inst.emit('session:end', { roomName: 'class-room' }); // double-click
@@ -96,14 +128,14 @@ async function main() {
   let inst2Ended = 0;
   inst2.on('session:ended', () => inst2Ended++);
   await new Promise((r) => inst2.on('connect', r));
-  inst2.emit('session:join', { roomName: 'class-room', identity: 'teach2', role: 'instructor', isMobile: false });
+  inst2.emit('session:join', { roomName: 'class-room', identity: 'teach2', role: 'instructor', isMobile: false, token: (await token('class-room', 'teach2', 'instructor', INSTRUCTOR_CODE)).data.token });
   await waitFor(300);
   check('same-name room reusable after instructor rejoins', (await token('class-room', 'carol', 'student')).status === 200);
 
   // ---- 6. Students cannot end ------------------------------------
   const s2 = connect();
   await new Promise((r) => s2.on('connect', r));
-  s2.emit('session:join', { roomName: 'class-room', identity: 'eve', role: 'student', isMobile: false });
+  s2.emit('session:join', { roomName: 'class-room', identity: 'eve', role: 'student', isMobile: false, token: (await token('class-room', 'eve', 'student', INSTRUCTOR_CODE)).data.token });
   await waitFor(300);
   s2.emit('session:end', { roomName: 'class-room' });
   await waitFor(400);

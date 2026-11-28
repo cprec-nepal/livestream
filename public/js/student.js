@@ -146,6 +146,10 @@
     let room = null;           // LiveKit Room instance
     let micEnabled = false;
     let camEnabled = false;
+    let cameraAllowed = false;
+    let handRaised = false;
+    const raisedHands = new Set();
+    const cameraGrants = new Set();
     let screenSharing = false;
     let pinnedTileId = null;   // pinned screen-share tile
     let currentRoom = null;    // room name filter for chat messages
@@ -295,6 +299,7 @@
       room.on(LiveKit.RoomEvent.ParticipantConnected, onParticipantConnected);
       room.on(LiveKit.RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
       room.on(LiveKit.RoomEvent.TrackSubscribed, onTrackSubscribed);
+      room.on(LiveKit.RoomEvent.AudioPlaybackStatusChanged, () => { audioResumeBtn.hidden = !room || room.canPlaybackAudio; });
       room.on(LiveKit.RoomEvent.TrackUnsubscribed, onTrackUnsubscribed);
       room.on(LiveKit.RoomEvent.LocalTrackPublished, onLocalTrackPublished);
       room.on(LiveKit.RoomEvent.LocalTrackUnpublished, onLocalTrackUnpublished);
@@ -311,7 +316,7 @@
 
       await room.connect(url, token);
 
-      session = { roomName, identity, role: myRole, isMobile };
+      session = { roomName, identity, role: myRole, isMobile, token };
       currentRoom = roomName;
       els.joinScreen.style.display = 'none';
       els.classroom.classList.add('active');
@@ -361,6 +366,15 @@
       }
 
       // Wire up our socket.io session
+      cameraAllowed = isInstructor;
+      cameraGrants.clear();
+      raisedHands.clear();
+      handRaised = false;
+      $('handBtn').hidden = isInstructor;
+      $('handBtn').textContent = '✋ Raise hand';
+      els.camBtn.disabled = !cameraAllowed;
+      els.camBtn.textContent = cameraAllowed ? '📷 Enable camera' : '📷 Waiting for instructor';
+      els.micBtn.disabled = false;
       socket.emit('session:join', session);
       if (isInstructor) {
         socket.emit('telemetry:subscribe');
@@ -391,7 +405,7 @@
         els.micBtn.textContent = '🎙️ Mic on';
 
         // Camera: on desktop default ON, on mobile default OFF (audio-only)
-        if (!profile.audioOnly) {
+        if (myRole === 'instructor' && !profile.audioOnly) {
           await room.localParticipant.setCameraEnabled(true, {
             resolution: profile.resolution,
           });
@@ -399,7 +413,7 @@
           els.camBtn.classList.add('active');
           els.camBtn.textContent = '📷 Cam on';
         } else {
-          els.camBtn.textContent = '📷 Enable camera';
+          els.camBtn.textContent = cameraAllowed ? '📷 Enable camera' : '📷 Waiting for instructor';
         }
       } catch (err) {
         console.warn('[publish] failed', err);
@@ -431,6 +445,8 @@
     const MOD_CONTROLS_HTML =
       '<div class="mod-controls">' +
         '<button type="button" class="mc-mute" title="Mute or unmute this participant">🎤</button>' +
+        '<button type="button" class="mc-camera" title="Allow camera">📷</button>' +
+        '<span class="hand-indicator" aria-label="Hand raised" hidden>✋</span>' +
         '<button type="button" class="mc-kick" title="Remove from session">👋</button>' +
       '</div>';
 
@@ -440,6 +456,16 @@
       const muteBtn = tile.querySelector('.mc-mute');
       const kickBtn = tile.querySelector('.mc-kick');
       if (!muteBtn || !kickBtn) return;
+      const cameraBtn = tile.querySelector('.mc-camera');
+      const handIndicator = tile.querySelector('.hand-indicator');
+      if (handIndicator) handIndicator.hidden = !raisedHands.has(identity);
+      if (cameraBtn) {
+        cameraBtn.textContent = cameraGrants.has(identity) ? '📷 Revoke' : '📷 Allow';
+        cameraBtn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          socket.emit('camera:grant', { roomName: currentRoom, identity, allow: !cameraGrants.has(identity) });
+        });
+      }
       const refresh = () => {
         muteBtn.textContent = mutedIdentities.has(identity) ? '🔇' : '🎤';
         muteBtn.title = mutedIdentities.has(identity)
@@ -593,7 +619,7 @@
         }
       });
       participant.audioTrackPublications.forEach((pub) => {
-        if (pub.track) pub.track.attach();
+        if (pub.track) attachRemoteAudio(pub.track);
       });
 
       // If no camera video, show as audio-only tile
@@ -602,6 +628,25 @@
       }
       return tile;
     }
+
+    function attachRemoteAudio(track) {
+      if (document.getElementById('audio-' + track.sid)) return;
+      const audio = track.attach();
+      audio.id = 'audio-' + track.sid;
+      audio.dataset.remoteAudio = 'true';
+      document.body.appendChild(audio);
+    }
+
+    const audioResumeBtn = document.createElement('button');
+    audioResumeBtn.className = 'btn';
+    audioResumeBtn.textContent = '🔊 Enable session audio';
+    audioResumeBtn.hidden = true;
+    els.micBtn.parentElement.appendChild(audioResumeBtn);
+    audioResumeBtn.addEventListener('click', async () => {
+      if (!room) return;
+      try { await room.startAudio(); audioResumeBtn.hidden = !room.canPlaybackAudio; }
+      catch { audioResumeBtn.hidden = false; }
+    });
 
     function onTrackSubscribed(track, pub, participant) {
       if (track.kind === LiveKit.Track.Kind.Video) {
@@ -629,13 +674,17 @@
         // Mute badge state
         tile.classList.toggle('is-muted', pub.isMuted || false);
       } else if (track.kind === LiveKit.Track.Kind.Audio) {
-        track.attach();
+        attachRemoteAudio(track);
         const tile = ensureRemoteTile(participant);
         tile.classList.toggle('is-muted', pub.isMuted || false);
       }
     }
 
     function onTrackUnsubscribed(track, pub, participant) {
+      if (track.kind === LiveKit.Track.Kind.Audio) {
+        track.detach().forEach(element => element.remove());
+        return;
+      }
       // Screen share ended — drop its tile, keep the camera tile intact
       if (isScreenPub(pub)) {
         const st = document.getElementById('tile-screen-' + participant.sid);
@@ -710,7 +759,7 @@
     els.shareBtn.addEventListener('click', async () => {
       if (!room || !canScreenShare) return;
       try {
-        await room.localParticipant.setScreenShareEnabled(!screenSharing);
+        await room.localParticipant.setScreenShareEnabled(!screenSharing, { audio: true, systemAudio: 'include' });
         // Button state updates arrive via Local(Un)Published events above
       } catch (err) {
         logTelemetry('Screen share failed: ' + escapeHtml((err && err.message) || 'unknown error'), 'err');
@@ -733,6 +782,8 @@
       setStatus('err', 'Disconnected');
       logTelemetry('Disconnected from room', 'err');
       stopSnapshotHashing();
+      document.querySelectorAll('[data-remote-audio]').forEach(element => element.remove());
+      audioResumeBtn.hidden = true;
       // Reset share/chat state for the next session
       screenSharing = false;
       currentRoom = null;
@@ -751,6 +802,46 @@
     // --------------------------------------------------------------
     // Host-managed screen share permissions
     // --------------------------------------------------------------
+    $('handBtn').addEventListener('click', () => {
+      if (!room || myRole === 'instructor') return;
+      handRaised = !handRaised;
+      $('handBtn').textContent = handRaised ? '✋ Lower hand' : '✋ Raise hand';
+      $('handBtn').setAttribute('aria-pressed', String(handRaised));
+      socket.emit('hand:set', { raised: handRaised });
+    });
+
+    socket.on('hand:state', event => {
+      if (!room || event.roomName !== currentRoom) return;
+      if (event.raised) raisedHands.add(event.identity); else raisedHands.delete(event.identity);
+      for (const participant of room.remoteParticipants.values()) {
+        if (participant.identity !== event.identity) continue;
+        const tile = document.getElementById(tileId(participant.sid));
+        const indicator = tile && tile.querySelector('.hand-indicator');
+        if (indicator) indicator.hidden = !event.raised;
+      }
+    });
+
+    socket.on('camera:permission', async event => {
+      if (!room || event.roomName !== currentRoom || !session) return;
+      if (event.allowed) cameraGrants.add(event.identity); else cameraGrants.delete(event.identity);
+      for (const participant of room.remoteParticipants.values()) {
+        if (participant.identity !== event.identity) continue;
+        const tile = document.getElementById(tileId(participant.sid));
+        const button = tile && tile.querySelector('.mc-camera');
+        if (button) button.textContent = event.allowed ? '📷 Revoke' : '📷 Allow';
+      }
+      if (event.identity !== session.identity || myRole === 'instructor') return;
+      cameraAllowed = event.allowed;
+      els.camBtn.disabled = !cameraAllowed;
+      if (!cameraAllowed) {
+        await room.localParticipant.setCameraEnabled(false).catch(() => {});
+        camEnabled = false;
+        els.camBtn.classList.remove('active');
+      }
+      els.camBtn.textContent = cameraAllowed ? '📷 Enable camera' : '📷 Waiting for instructor';
+      if (cameraAllowed) addChatMessage({ text: 'Your instructor allowed your camera. Click Enable camera to turn it on.' }, false, true);
+    });
+
     socket.on('share:permission', (event) => {
       if (!event || event.roomName !== currentRoom || !session) return;
       // Instructors always keep the right; events about other users don't
@@ -793,14 +884,8 @@
         addChatMessage({ text: 'Your microphone was muted by the instructor.' }, false, true);
       } else {
         els.micBtn.disabled = false;
-        els.micBtn.textContent = '🎙️ Mic on';
-        room.localParticipant.setMicrophoneEnabled(true).then(() => {
-          micEnabled = true;
-          els.micBtn.classList.add('active');
-          els.micBtn.textContent = '🎙️ Mic on';
-        }).catch(() => {
-          addChatMessage({ text: 'The instructor unmuted you — tap the Mic button to speak.' }, false, true);
-        });
+        els.micBtn.textContent = '🎙️ Click to unmute';
+        addChatMessage({ text: 'The instructor invited you to speak. Click the Mic button to unmute.' }, false, true);
       }
     });
 
@@ -1048,7 +1133,7 @@
     });
 
     els.camBtn.addEventListener('click', async () => {
-      if (!room) return;
+      if (!room || !cameraAllowed) return;
       try {
         camEnabled = !camEnabled;
         await room.localParticipant.setCameraEnabled(camEnabled, {
