@@ -150,6 +150,55 @@
     let handRaised = false;
     const raisedHands = new Set();
     const cameraGrants = new Set();
+    const shareGrants = new Set();
+
+    // Preferences are local to this browser, never sent as room settings.
+    const popupRegion = document.createElement('div');
+    popupRegion.className = 'session-popups';
+    popupRegion.setAttribute('role', 'region');
+    popupRegion.setAttribute('aria-label', 'Session notifications');
+    popupRegion.setAttribute('aria-live', 'polite');
+    document.body.appendChild(popupRegion);
+    const popupTimers = new Map();
+    function dismissPopup(element) {
+      clearTimeout(popupTimers.get(element));
+      popupTimers.delete(element);
+      element.remove();
+    }
+    function clearPopups(kind) {
+      for (const element of Array.from(popupRegion.children)) {
+        if (!kind || element.dataset.kind === kind) dismissPopup(element);
+      }
+    }
+    for (const kind of ['chat', 'hand']) {
+      const checkbox = $(kind + 'Popups');
+      try { checkbox.checked = localStorage.getItem('cprec.popups.' + kind) !== 'off'; } catch { /* private browsing */ }
+      checkbox.addEventListener('change', () => {
+        try { localStorage.setItem('cprec.popups.' + kind, checkbox.checked ? 'on' : 'off'); } catch { /* storage unavailable */ }
+        if (!checkbox.checked) clearPopups(kind);
+      });
+    }
+    function showPopup(kind, text, identity) {
+      if (!$(kind + 'Popups').checked) return;
+      const element = document.createElement('div');
+      element.className = 'session-popup';
+      element.dataset.kind = kind;
+      if (identity) element.dataset.identity = identity;
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = '×';
+      close.setAttribute('aria-label', 'Dismiss notification');
+      close.addEventListener('click', () => dismissPopup(element));
+      const message = document.createElement('span');
+      message.textContent = text;
+      element.append(close, message);
+      while (popupRegion.children.length >= 3) dismissPopup(popupRegion.firstElementChild);
+      popupRegion.appendChild(element);
+      popupTimers.set(element, setTimeout(() => dismissPopup(element), 8000));
+    }
+    document.addEventListener('fullscreenchange', () => {
+      (document.fullscreenElement || document.body).appendChild(popupRegion);
+    });
     let screenSharing = false;
     let pinnedTileId = null;   // pinned screen-share tile
     let currentRoom = null;    // room name filter for chat messages
@@ -368,6 +417,10 @@
       // Wire up our socket.io session
       cameraAllowed = isInstructor;
       cameraGrants.clear();
+      shareGrants.clear();
+      clearPopups();
+      $('popupSettings').open = false;
+      $('handPopupsLabel').hidden = !isInstructor;
       raisedHands.clear();
       handRaised = false;
       $('handBtn').hidden = isInstructor;
@@ -446,8 +499,9 @@
       '<div class="mod-controls">' +
         '<button type="button" class="mc-mute" title="Mute or unmute this participant">🎤</button>' +
         '<button type="button" class="mc-camera" title="Allow camera">📷</button>' +
+        '<button type="button" class="mc-share" title="Allow screen sharing">🖥️ Allow</button>' +
         '<span class="hand-indicator" aria-label="Hand raised" hidden>✋</span>' +
-        '<button type="button" class="mc-kick" title="Remove from session">👋</button>' +
+        '<button type="button" class="mc-kick" title="Remove from session">Remove</button>' +
       '</div>';
 
     function attachModControls(tile, identity) {
@@ -457,6 +511,16 @@
       const kickBtn = tile.querySelector('.mc-kick');
       if (!muteBtn || !kickBtn) return;
       const cameraBtn = tile.querySelector('.mc-camera');
+      const shareBtn = tile.querySelector('.mc-share');
+      if (shareBtn) {
+        shareBtn.textContent = shareGrants.has(identity) ? '🖥️ Revoke' : '🖥️ Allow';
+        shareBtn.setAttribute('aria-label', 'Toggle screen-sharing permission for ' + identity);
+        shareBtn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          socket.emit('share:grant', { roomName: currentRoom, identity, allow: !shareGrants.has(identity) });
+        });
+      }
+      if (cameraBtn) cameraBtn.setAttribute('aria-label', 'Toggle camera permission for ' + identity);
       const handIndicator = tile.querySelector('.hand-indicator');
       if (handIndicator) handIndicator.hidden = !raisedHands.has(identity);
       if (cameraBtn) {
@@ -467,7 +531,7 @@
         });
       }
       const refresh = () => {
-        muteBtn.textContent = mutedIdentities.has(identity) ? '🔇' : '🎤';
+        muteBtn.textContent = mutedIdentities.has(identity) ? '🎤 Ask unmute' : '🔇 Mute';
         muteBtn.title = mutedIdentities.has(identity)
           ? 'Ask this participant to unmute'
           : 'Mute this participant';
@@ -782,6 +846,8 @@
       setStatus('err', 'Disconnected');
       logTelemetry('Disconnected from room', 'err');
       stopSnapshotHashing();
+      clearPopups();
+      document.body.appendChild(popupRegion);
       document.querySelectorAll('[data-remote-audio]').forEach(element => element.remove());
       audioResumeBtn.hidden = true;
       // Reset share/chat state for the next session
@@ -812,7 +878,12 @@
 
     socket.on('hand:state', event => {
       if (!room || event.roomName !== currentRoom) return;
+      const wasRaised = raisedHands.has(event.identity);
       if (event.raised) raisedHands.add(event.identity); else raisedHands.delete(event.identity);
+      if (myRole === 'instructor' && event.raised && !wasRaised) showPopup('hand', '✋ ' + event.identity + ' raised their hand', event.identity);
+      if (!event.raised) for (const element of Array.from(popupRegion.children)) {
+        if (element.dataset.kind === 'hand' && element.dataset.identity === event.identity) dismissPopup(element);
+      }
       for (const participant of room.remoteParticipants.values()) {
         if (participant.identity !== event.identity) continue;
         const tile = document.getElementById(tileId(participant.sid));
@@ -844,6 +915,13 @@
 
     socket.on('share:permission', (event) => {
       if (!event || event.roomName !== currentRoom || !session) return;
+      if (event.allowed) shareGrants.add(event.identity); else shareGrants.delete(event.identity);
+      for (const participant of room.remoteParticipants.values()) {
+        if (participant.identity !== event.identity) continue;
+        const tile = document.getElementById(tileId(participant.sid));
+        const button = tile && tile.querySelector('.mc-share');
+        if (button) button.textContent = event.allowed ? '🖥️ Revoke' : '🖥️ Allow';
+      }
       // Instructors always keep the right; events about other users don't
       // affect our own button.
       if (event.identity === session.identity) {
@@ -1000,6 +1078,7 @@
       if (!currentRoom || msg.roomName !== currentRoom) return;
       const self = msg.socketId && msg.socketId === socket.id;
       addChatMessage(msg, self, false);
+      if (!self) showPopup('chat', (msg.identity || 'Participant') + ': ' + msg.text);
     });
 
     socket.on('chat:rate_limited', () => {
