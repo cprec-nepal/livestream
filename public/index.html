@@ -437,7 +437,7 @@
     /* Moderator controls on remote tiles (instructor only) */
     .tile .mod-controls {
       position: absolute; left: 8px; top: 8px;
-      display: none; gap: 6px; z-index: 4;
+      display: none; gap: 6px; z-index: 4; flex-wrap: wrap; right: 8px;
     }
     .tile.remote.with-mod .mod-controls { display: flex; }
     .tile .mod-controls button {
@@ -446,6 +446,16 @@
       padding: 4px 8px; font-size: 12px; cursor: pointer;
     }
     .tile .mod-controls button:hover { background: rgba(7,10,18,0.95); }
+
+    .popup-settings { position: relative; }
+    .popup-settings summary { cursor: pointer; }
+    .popup-settings > div { position: absolute; right: 0; top: 100%; width: min(280px, 80vw); padding: 14px; background: var(--surface, #151c2d); border: 1px solid var(--border-strong); border-radius: 10px; z-index: 30; }
+    .popup-settings label { display: block; margin-bottom: 12px; }
+    .popup-settings label[hidden] { display: none; }
+    .popup-settings small { color: var(--muted); }
+    .session-popups { position: fixed; right: 16px; bottom: 20px; z-index: 10000; width: min(360px, calc(100vw - 32px)); display: grid; gap: 10px; pointer-events: none; }
+    .session-popup { background: #18243b; color: #fff; border: 1px solid #7185b2; border-radius: 14px; padding: 14px; box-shadow: 0 8px 30px #0006; pointer-events: auto; overflow-wrap: anywhere; }
+    .session-popup button { float: right; margin-left: 10px; background: transparent; color: white; border: 0; cursor: pointer; font-size: 20px; }
 
     /* Scheduled-class card on the join screen */
     .class-card {
@@ -683,6 +693,14 @@
             <button id="camBtn" class="btn" type="button">📷 Cam on</button>
             <button id="shareBtn" class="btn" type="button" hidden>🖥️ Share screen</button>
             <button id="chatBtn" class="btn" type="button">💬 Chat <span id="chatUnread" class="chat-unread" hidden>0</span></button>
+            <details id="popupSettings" class="popup-settings">
+              <summary class="btn">🔔 My popups</summary>
+              <div>
+                <label><input id="chatPopups" type="checkbox" checked> Chat popups</label>
+                <label id="handPopupsLabel" hidden><input id="handPopups" type="checkbox" checked> Raised-hand popups</label>
+                <small>Only affects this browser. Chat and raised hands remain available.</small>
+              </div>
+            </details>
             <button id="linkBtn" class="btn" type="button" hidden>🔗 Copy invite link</button>
             <button id="endBtn" class="btn danger" type="button" hidden>⏹ End session</button>
             <button id="leaveBtn" class="btn danger" type="button">Leave</button>

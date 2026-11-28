@@ -272,6 +272,12 @@ else
 fi
 
 echo ""
+if node tests/popups.js; then
+  ok "Personal notification popup controller"
+else
+  bad "Personal notification popup controller"
+fi
+
 echo "Result: ${PASS} passed, ${FAIL} failed"
 if [ "${FAIL}" -ne 0 ]; then
   echo "Server log:"; cat /tmp/livestream-test.log

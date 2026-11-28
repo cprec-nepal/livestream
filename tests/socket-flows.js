@@ -110,6 +110,18 @@ async function main() {
   await waitFor(250);
   check('instructor revokes camera', cameraPermission?.allowed === false);
 
+  let sharePermission = null;
+  s1.on('share:permission', e => { sharePermission = e; });
+  s1.emit('share:grant', { roomName: 'class-room', identity: 'alice', allow: true });
+  await waitFor(100);
+  check('student cannot grant screen sharing', sharePermission === null);
+  inst.emit('share:grant', { roomName: 'class-room', identity: 'alice', allow: true });
+  await waitFor(250);
+  check('instructor grants screen sharing without admin', sharePermission?.allowed === true);
+  inst.emit('share:grant', { roomName: 'class-room', identity: 'alice', allow: false });
+  await waitFor(250);
+  check('instructor revokes screen sharing without admin', sharePermission?.allowed === false);
+
   // ---- 4. End session: single broadcast + clean teardown ---------
   inst.emit('session:end', { roomName: 'class-room' });
   inst.emit('session:end', { roomName: 'class-room' }); // double-click

@@ -981,6 +981,7 @@ io.on('connection', (socket) => {
     for (const p of socketToSession.values()) {
       if (p.roomName === roomName && p.handRaised) socket.emit('hand:state', { roomName, identity: p.identity, raised: true });
     }
+    if (role === 'instructor') for (const id of ensureRoom(roomName).sharers) socket.emit('share:permission', { roomName, identity: id, allowed: true });
     if (role === 'instructor') for (const id of ensureRoom(roomName).cameras) socket.emit('camera:permission', { roomName, identity: id, allowed: true });
 
     if (session.role === 'instructor') {

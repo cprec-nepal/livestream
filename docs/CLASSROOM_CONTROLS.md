@@ -30,3 +30,17 @@ These repository changes do not automatically update a downloaded Windows copy.
 6. End the room and rejoin. Confirm fresh camera restrictions and no stale hand indicator.
 
 Automated validation: `npm test` covers HTTP/JWT smoke checks and socket classroom flows. Actual media capture, autoplay and live LiveKit permission enforcement require the manual browser test with real credentials.
+
+## Personal notification bubbles
+
+Every participant has **My popups → Chat popups**, enabled by default. Instructors additionally have **Raised-hand popups**. Each switch affects only this browser and is remembered on that browser; it does not disable chat, clear raised hands, or change another participant's settings. Disabling a type dismisses its current bubbles. Bubbles can also be dismissed individually and expire after eight seconds; at most three are visible. Notifications follow the fullscreen video tile.
+
+Instructors receive a hand bubble when a student raises their hand. Lowering the hand or disconnecting clears that student's bubble. Chat popups show other participants' incoming messages, including while the chat panel is open. Own messages do not trigger popups.
+
+Instructor participant tiles expose **Mute / Ask unmute**, **Camera Allow / Revoke**, **Screen sharing Allow / Revoke**, and **Remove**. Removing requires confirmation. These controls need an instructor session, not an admin login. Camera and microphone activation remain student-controlled; unmute is an invitation, not remote microphone activation. Removal disconnects a participant; it is not a permanent ban.
+
+Additional acceptance checks:
+- Disable chat popups on one device; messages remain in chat and other devices still get bubbles. Refresh and verify the setting persists.
+- Disable instructor hand bubbles; the hand indicator must still update. Re-enable and raise a hand again.
+- Check dismiss/expiry, fullscreen notification visibility, and readable moderation buttons on mobile-sized tiles.
+- Grant/revoke student screen sharing from the instructor tile; confirm Remove disconnects the intended participant only.
